@@ -110,17 +110,16 @@ On the first `ezgit open` (including from the picker) or `ezgit wt add`, EzGit m
 The default-branch checkout becomes the primary checkout, and the other linked checkouts move under `~/git/.worktrees/<host>/<owner>/<repo>/` by default.
 The migration keeps the original Git metadata, including branches, remotes, and stashes.
 
-During migration only, a dirty feature or detached checkout moves intact to a linked worktree named `dirty-YYYY-MM-DD`.
-Name collisions use `-2`, `-3`, and so on.
-This preserves the original branch or detached HEAD, index, working files, and untracked and ignored files without committing or stashing.
-If the local default branch is not checked out, EzGit builds a clean primary checkout from that branch when preserving dirty work.
-An open that triggers migration resumes a preserved dirty checkout unless you requested a specific worktree.
-Later opens without a worktree name use the primary checkout.
+During migration only, EzGit preserves uncommitted changes without committing or stashing them.
+If the default checkout is dirty, EzGit creates a branch and matching worktree at the current commit, such as `main-2026-12-30` or `master-2026-12-30`.
+It leaves the default branch at the same commit and builds a clean primary checkout from it.
+Other dirty checkouts keep their branch or detached HEAD and move to worktrees named `dirty-YYYY-MM-DD`.
+If a generated name is taken, EzGit tries `-2`, `-3`, and so on.
+Staged, unstaged, untracked, and ignored files stay with their checkout.
 
-Migration still stops for locked or misplaced checkouts, ambiguous defaults, or occupied fixed destinations.
-If the default branch itself has local changes or ignored files, EzGit leaves it in place rather than changing its branch.
-Press `enter` to open the selected checkout in place without moving or stashing changes, or `esc` to cancel.
-Non-interactive opens and `wt add` still stop with an error.
+The open that triggers migration resumes preserved work unless you requested a specific worktree.
+Later opens without a worktree name use the primary checkout.
+Migration stops for locked or misplaced checkouts, ambiguous defaults, or occupied fixed destinations.
 Standalone bare repositories, normal clones, and read-only commands such as `list` and `describe` are unaffected.
 Stop other processes using the checkouts before migrating, and update any terminal sessions or scripts that use the old paths.
 With only `[git].clone_dir` set, GitHub primary checkouts stay under that directory.
