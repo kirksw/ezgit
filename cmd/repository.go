@@ -107,12 +107,12 @@ func localRepoMap(cfg *config.Config, repos []github.Repo) map[string]bool {
 	return local
 }
 
-func migrateLocalRepository(cfg *config.Config, repo repository, path string) (*git.LegacyMigration, error) {
+func migrateLocalRepository(cfg *config.Config, repo repository, path string, pendingNames ...string) (*git.LegacyMigration, error) {
 	primary := path
 	if cfg.Git.Root != "" {
 		primary = filepath.Join(cfg.GetGitRoot(), repo.Host, repo.Owner, repo.Name)
 	}
-	migration, err := git.MigrateLegacyLayout(path, primary, filepath.Dir(repo.worktreePath(cfg, "unused")))
+	migration, err := git.MigrateLegacyLayout(path, primary, filepath.Dir(repo.worktreePath(cfg, "unused")), pendingNames...)
 	if err != nil {
 		return nil, fmt.Errorf("legacy layout migration failed: %w", err)
 	}

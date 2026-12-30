@@ -128,7 +128,7 @@ func createLinkedWorktree(cfg *config.Config, repo repository, name, base string
 		}
 	}
 	if state == existingRepoWorktree {
-		migration, err := migrateLocalRepository(cfg, repo, repoPath)
+		migration, err := migrateLocalRepository(cfg, repo, repoPath, name)
 		if err != nil {
 			return worktreeResult{}, err
 		}

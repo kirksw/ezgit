@@ -130,6 +130,9 @@ func runOpenWithConfirmation(cfg *config.Config, repoFullName, selectedWorktree 
 		} else if migration != nil {
 			if strings.TrimSpace(selectedWorktree) == "" {
 				ctx.AbsPath = migration.Primary
+				if migration.FirstDirty != "" {
+					ctx.AbsPath = migration.FirstDirty
+				}
 			} else {
 				ctx.AbsPath = migration.Paths[ctx.Worktree]
 				if ctx.AbsPath == "" {
@@ -139,6 +142,9 @@ func runOpenWithConfirmation(cfg *config.Config, repoFullName, selectedWorktree 
 			if ctx.AbsPath == migration.Primary {
 				ctx.Worktree = ""
 				ctx.RepoPath = ctx.RepoFullName
+			} else {
+				ctx.Worktree = filepath.Base(ctx.AbsPath)
+				ctx.RepoPath = ctx.RepoFullName + "/" + ctx.Worktree
 			}
 		}
 	}

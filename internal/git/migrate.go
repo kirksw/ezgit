@@ -4,14 +4,17 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // LegacyMigration maps old checkout names to their new locations.
 type LegacyMigration struct {
-	Primary string
-	Paths   map[string]string
+	Primary    string
+	FirstDirty string
+	Paths      map[string]string
 }
 
 // DirtyLegacyCheckout blocks migration before any checkout is moved.
@@ -25,13 +28,14 @@ func (e *DirtyLegacyCheckout) Error() string {
 
 type legacyCheckout struct {
 	Worktree
-	admin string
-	name  string
+	admin  string
+	name   string
+	status string
 }
 
-// MigrateLegacyLayout promotes the default checkout without recloning or
-// checking out files again. A standalone bare repository is not migrated.
-func MigrateLegacyLayout(source, primary, linkedRoot string) (result *LegacyMigration, retErr error) {
+// MigrateLegacyLayout moves existing checkouts intact and promotes or builds
+// the clean default checkout. A standalone bare repository is not migrated.
+func MigrateLegacyLayout(source, primary, linkedRoot string, pendingNames ...string) (result *LegacyMigration, retErr error) {
 	source, err := filepath.Abs(source)
 	if err != nil {
 		return nil, err
@@ -76,13 +80,32 @@ func MigrateLegacyLayout(source, primary, linkedRoot string) (result *LegacyMigr
 		return nil, err
 	}
 	paths := make(map[string]string, len(checkouts))
+	reserved := make(map[string]bool)
+	for _, name := range pendingNames {
+		reserved[strings.ToLower(name)] = true
+	}
+	for _, checkout := range checkouts {
+		reserved[strings.ToLower(checkout.name)] = true
+	}
+	base := "dirty-" + time.Now().Format(time.DateOnly)
+	firstDirty := ""
 	for i, checkout := range checkouts {
 		target := filepath.Join(linkedRoot, checkout.name)
-		if i == defaultIndex {
+		if checkout.status != "" {
+			name, err := availableDirtyName(linkedRoot, base, reserved)
+			if err != nil {
+				return nil, err
+			}
+			reserved[name] = true
+			target = filepath.Join(linkedRoot, name)
+			if firstDirty == "" || checkout.name == checkouts[defaultIndex].Branch {
+				firstDirty = target
+			}
+		} else if i == defaultIndex {
 			target = primary
 		}
-		if target != source {
-			if pathWithin(source, target) || pathWithin(stage, target) || (i != defaultIndex && pathWithin(primary, target)) {
+		if target != source || i != defaultIndex {
+			if target == source || pathWithin(source, target) || pathWithin(stage, target) || (i != defaultIndex && pathWithin(primary, target)) {
 				return nil, fmt.Errorf("migration destination overlaps the repository: %s", target)
 			}
 			if err := requireAbsent(target); err != nil {
@@ -92,7 +115,12 @@ func MigrateLegacyLayout(source, primary, linkedRoot string) (result *LegacyMigr
 		paths[checkout.name] = target
 	}
 
-	promoted := checkouts[defaultIndex]
+	promoted := &checkouts[defaultIndex]
+	if promoted.name == "" {
+		if err := tx.buildCleanPrimary(metadata, promoted); err != nil {
+			return nil, err
+		}
+	}
 	if err := tx.preparePrimary(metadata, promoted.admin); err != nil {
 		return nil, err
 	}
@@ -105,19 +133,28 @@ func MigrateLegacyLayout(source, primary, linkedRoot string) (result *LegacyMigr
 		if err := tx.mkdirParents(filepath.Dir(target)); err != nil {
 			return nil, err
 		}
-		if err := tx.move(filepath.Join(original, checkout.name), target); err != nil {
+		from := filepath.Join(original, checkout.name)
+		if checkout.name == "" {
+			from = checkout.Path
+		}
+		if err := tx.move(from, target); err != nil {
 			return nil, err
 		}
 	}
 	newMetadata := filepath.Join(primary, ".git")
-	if err := tx.move(newMetadata, filepath.Join(stage, "primary-gitfile")); err != nil {
-		return nil, err
+	if promoted.name != "" {
+		if err := tx.move(newMetadata, filepath.Join(stage, "primary-gitfile")); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.move(filepath.Join(original, ".git"), newMetadata); err != nil {
 		return nil, err
 	}
 	adminRoot := filepath.Join(newMetadata, "worktrees")
-	promotedAdmin := filepath.Join(adminRoot, filepath.Base(promoted.admin))
+	promotedAdmin := promoted.admin
+	if promoted.name != "" {
+		promotedAdmin = filepath.Join(adminRoot, filepath.Base(promoted.admin))
+	}
 	for _, name := range []string{"HEAD", "index", "ORIG_HEAD"} {
 		from := filepath.Join(promotedAdmin, name)
 		if name == "ORIG_HEAD" {
@@ -156,19 +193,20 @@ func MigrateLegacyLayout(source, primary, linkedRoot string) (result *LegacyMigr
 			return nil, err
 		}
 	}
-	for _, path := range paths {
-		status, err := gitOutput(path, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=normal", "--ignored")
+	for _, checkout := range checkouts {
+		path := paths[checkout.name]
+		status, err := migrationStatus(path)
 		if err != nil {
 			return nil, fmt.Errorf("cannot verify migrated checkout %s: %w", path, err)
 		}
-		if status != "" {
-			return nil, fmt.Errorf("migrated checkout is not clean: %s", path)
+		if status != checkout.status {
+			return nil, fmt.Errorf("checkout status changed during migration: %s", path)
 		}
 	}
 	if err := os.Remove(original); err != nil {
 		return nil, fmt.Errorf("cannot remove the empty legacy container: %w", err)
 	}
-	return &LegacyMigration{Primary: primary, Paths: paths}, nil
+	return &LegacyMigration{Primary: primary, Paths: paths, FirstDirty: firstDirty}, nil
 }
 
 func inspectLegacyLayout(source, metadata string) ([]legacyCheckout, int, error) {
@@ -233,7 +271,11 @@ func inspectLegacyLayout(source, metadata string) ([]legacyCheckout, int, error)
 			return nil, -1, fmt.Errorf("cannot migrate legacy repository %s: %w", source, err)
 		}
 		tree.Path = path
-		checkouts = append(checkouts, legacyCheckout{tree, admin, name})
+		status, err := migrationStatus(path)
+		if err != nil {
+			return block(err.Error())
+		}
+		checkouts = append(checkouts, legacyCheckout{Worktree: tree, admin: admin, name: name, status: status})
 		seen[admin] = true
 	}
 	registered, err := os.ReadDir(adminRoot)
@@ -256,22 +298,72 @@ func inspectLegacyLayout(source, metadata string) ([]legacyCheckout, int, error)
 		}
 	}
 	branch := strings.TrimPrefix(strings.TrimPrefix(defaultRef, "refs/remotes/origin/"), "refs/heads/")
+	hasDirty := false
 	for i, checkout := range checkouts {
+		hasDirty = hasDirty || checkout.status != ""
 		if branch != "" && checkout.Branch == branch {
+			// A branch cannot safely be attached to two checkouts at once.
+			if checkout.status != "" {
+				return nil, -1, &DirtyLegacyCheckout{Path: checkout.Path}
+			}
 			return checkouts, i, nil
 		}
 	}
-	return block("default branch is not checked out")
+	if !hasDirty || branch == "" {
+		return block("default branch is not checked out")
+	}
+	if _, err := ResolveCommit(metadata, "refs/heads/"+branch); err != nil {
+		return block("no local default branch: " + branch)
+	}
+	// An empty legacy name identifies a new primary, never an existing directory.
+	return append(checkouts, legacyCheckout{Worktree: Worktree{Branch: branch}}), len(checkouts), nil
+}
+
+func availableDirtyName(root, base string, reserved map[string]bool) (string, error) {
+	for n := 1; ; n++ {
+		name := base
+		if n > 1 {
+			name = fmt.Sprintf("%s-%d", base, n)
+		}
+		if reserved[name] {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(root, name)); os.IsNotExist(err) {
+			return name, nil
+		} else if err != nil {
+			return "", err
+		}
+	}
+}
+
+// Populate only the staging directory and a private index. Never switch an
+// existing checkout or change its branch, even when the default is absent.
+func (tx *migrationMoves) buildCleanPrimary(metadata string, checkout *legacyCheckout) error {
+	checkout.Path = filepath.Join(tx.stage, "clean")
+	checkout.admin = filepath.Join(tx.stage, "clean-admin")
+	for _, dir := range []string{checkout.Path, checkout.admin} {
+		if err := os.Mkdir(dir, 0755); err != nil {
+			return err
+		}
+	}
+	ref := "refs/heads/" + checkout.Branch
+	if err := os.WriteFile(filepath.Join(checkout.admin, "HEAD"), []byte("ref: "+ref+"\n"), 0644); err != nil {
+		return err
+	}
+	cmd := exec.Command("git", "--git-dir="+metadata, "--work-tree="+checkout.Path, "-c", "core.bare=false", "-c", "core.splitIndex=false", "read-tree", "-m", "-u", ref)
+	cmd.Dir = checkout.Path
+	cmd.Env = append(os.Environ(), "GIT_INDEX_FILE="+filepath.Join(checkout.admin, "index"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("cannot stage clean checkout of %s: %w: %s", ref, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func migrationStatus(path string) (string, error) {
+	return gitOutput(path, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignored=traditional", "--ignore-submodules=none")
 }
 
 func checkLegacyCheckout(path, admin string) error {
-	status, err := gitOutput(path, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=normal", "--ignored=traditional", "--ignore-submodules=none")
-	if err != nil {
-		return err
-	}
-	if status != "" {
-		return &DirtyLegacyCheckout{Path: path}
-	}
 	index, err := gitOutput(path, "ls-files", "-v", "--stage", "-z")
 	if err != nil {
 		return err
