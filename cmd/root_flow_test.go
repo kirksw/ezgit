@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kirksw/ezgit/internal/cache"
 	"github.com/kirksw/ezgit/internal/config"
 	"github.com/kirksw/ezgit/internal/github"
 )
@@ -190,5 +191,17 @@ func TestBuildLocalRepoWorktreeMapWithListerProcessesConcurrently(t *testing.T) 
 	}
 	if lister.maxInFlight <= 1 {
 		t.Fatalf("maxInFlight = %d, want > 1", lister.maxInFlight)
+	}
+}
+
+func TestPickerHistoryIsBoundedAndDeduplicated(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cache.New()
+	for i := 0; i < 25; i++ {
+		rememberPickerRepo(fmt.Sprintf("org/repo-%d", i))
+	}
+	rememberPickerRepo("org/repo-23")
+	if got := recentPickerRepos(); len(got) != 20 || got[0] != "org/repo-23" || got[1] != "org/repo-24" || got[2] != "org/repo-22" {
+		t.Fatalf("history: %v", got)
 	}
 }

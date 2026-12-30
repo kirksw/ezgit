@@ -359,6 +359,7 @@ func TestOpenModeViewShowsOpenedWorktreeHighlight(t *testing.T) {
 	m := newModel([]github.Repo{repo}, false, map[string]bool{"org/foo": true}, true)
 	m.repoWorktrees[repo.FullName] = []string{"main"}
 	m.openedWorktrees[repo.FullName] = map[string]bool{"main": true}
+	m.focusWorktreePane = true
 
 	view := m.View()
 
@@ -513,5 +514,51 @@ func TestWorktreeCursorClampsStaleIndex(t *testing.T) {
 	options := m.worktreeOptionsForRepo(&repo)
 	if got := m.worktreeCursor(&repo, options); got != 0 {
 		t.Fatalf("worktreeCursor=%d, want 0 (main after clamp)", got)
+	}
+}
+
+func TestPickerLoadsWorktreesOnlyOnRight(t *testing.T) {
+	repos := []github.Repo{{FullName: "org/one", Name: "one", Description: "First description"}, {FullName: "org/two", Name: "two", Description: "Second description"}}
+	m := newModel(repos, false, map[string]bool{"org/one": true, "org/two": true}, true)
+	calls := 0
+	m.worktreeLoader = func(repo github.Repo) ([]string, error) { calls++; return []string{"feature"}, nil }
+	send := func(msg tea.Msg) { next, _ := m.Update(msg); m = next.(model) }
+	send(tea.WindowSizeMsg{Width: 46, Height: 12})
+	send(tea.KeyMsg{Type: tea.KeyDown})
+	if view := m.View(); strings.Contains(view, "Worktrees") || strings.Contains(view, "First description") || !strings.Contains(view, "Second description") {
+		t.Fatal(view)
+	}
+	send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("two")})
+	if calls != 0 {
+		t.Fatal("loaded worktrees during search")
+	}
+	send(tea.KeyMsg{Type: tea.KeyRight})
+	if view := m.View(); calls != 1 || !strings.Contains(view, "feature") || !strings.Contains(view, "org/two") {
+		t.Fatal(view)
+	}
+	send(tea.KeyMsg{Type: tea.KeyLeft})
+	send(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.selected == nil || m.selected.FullName != "org/two" || m.selectedWorktree != "" {
+		t.Fatal("expected primary checkout")
+	}
+}
+
+func TestPickerStatusKeepsSelectionAndRanksEmptyQuery(t *testing.T) {
+	repos := []github.Repo{{FullName: "a/remote"}, {FullName: "a/local"}, {FullName: "a/recent"}, {FullName: "a/open"}}
+	m := newModel(repos, false, nil, true)
+	m.recent = map[string]int{"a/recent": 1}
+	m.repoList.CursorDown()
+	for _, msg := range []tea.Msg{OpenSessions{Repos: map[string]bool{"a/open": true}}, LocalRepos{Repos: map[string]bool{"a/local": true, "a/recent": true}}} {
+		next, _ := m.Update(msg)
+		m = next.(model)
+		if m.repoList.cursor != 1 || m.selectedRepoFromList().FullName != "a/local" {
+			t.Fatal("discovery moved selection")
+		}
+	}
+	items := m.filterRepos("")
+	for i, want := range []string{"a/open", "a/recent", "a/local", "a/remote"} {
+		if items[i].FullName != want {
+			t.Fatalf("rank %d: got %s, want %s", i, items[i].FullName, want)
+		}
 	}
 }

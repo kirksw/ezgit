@@ -59,8 +59,15 @@ GitHub discovery and the picker use the GitHub cache, but direct commands do not
   Use `--force` for a full refresh, or `--ttl` to override cache freshness for the operation.
 - `ezgit skill`: print the embedded agent instructions.
 
-In the picker, `tab` cycles repo scopes, `left`/`right` switches panes, `enter` opens the selected checkout, and `esc` or `ctrl+c` cancels.
+Type to search repositories and press `enter` to open the primary checkout.
+`tab` cycles through all, local, and open repositories.
+Press `right` to list or create worktrees for the selected repository and `left` to return to search.
 Choose `+ new worktree` and enter `name[:base]` to explicitly create and open a linked checkout.
+`esc` or `ctrl+c` cancels the picker.
+
+The picker checks local directories and tmux sessions in the background without moving the selection.
+With an empty search, it prioritizes open sessions and recently opened local repositories.
+It remembers up to 20 successful picker opens in `~/.cache/ezgit/recent`.
 
 ## Worktree Layout
 
@@ -177,7 +184,7 @@ open_command = "tmux new-session -A -s \"$repoPath\" -c \"$absPath\""
 - Manual `ezgit cache refresh` always performs an incremental API refresh.
 - `--force` performs a full refresh (fetch all pages) instead of incremental.
 - Use `ezgit cache refresh --ttl <duration>` to set a custom TTL for that refresh run.
-- `ezgit` (no args) and picker-based flows use cached repos immediately when available and refresh stale caches in the background (TTL-aware).
+- `ezgit` (no args) can search expired personal and configured organization caches while refreshing them in the background. New results appear on the next launch. An empty cache still requires an initial fetch.
 
 ## Zoxide Integration
 

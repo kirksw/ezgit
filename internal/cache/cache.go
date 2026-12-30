@@ -239,13 +239,32 @@ func (c *OrgCache) GetAllRepos() ([]github.Repo, error) {
 		return cached, nil
 	}
 
+	allRepos, earliestExpiry, err := c.readRepos(now, nil)
+	if err != nil {
+		return nil, err
+	}
+	c.storeCachedAllRepos(signature, earliestExpiry, allRepos)
+	return allRepos, nil
+}
+
+// PickerRepos permits stale data only for sources that the picker refreshes.
+func (c *OrgCache) PickerRepos(orgs []string) ([]github.Repo, error) {
+	allowStale := map[string]bool{PersonalCacheKey: true}
+	for _, org := range orgs {
+		allowStale[org] = true
+	}
+	repos, _, err := c.readRepos(time.Now(), allowStale)
+	return repos, err
+}
+
+func (c *OrgCache) readRepos(now time.Time, allowStale map[string]bool) ([]github.Repo, time.Time, error) {
 	var allRepos []github.Repo
 	seen := make(map[string]struct{})
 	earliestExpiry := time.Time{}
 
 	orgs, err := c.ListAll()
 	if err != nil {
-		return nil, fmt.Errorf("failed to list orgs: %w", err)
+		return nil, time.Time{}, fmt.Errorf("failed to list orgs: %w", err)
 	}
 
 	for _, org := range orgs {
@@ -255,7 +274,7 @@ func (c *OrgCache) GetAllRepos() ([]github.Repo, error) {
 		}
 
 		expiresAt := metadata.LastRefreshed.Add(metadata.TTL)
-		if !expiresAt.After(now) {
+		if !expiresAt.After(now) && !allowStale[org] {
 			continue
 		}
 		if earliestExpiry.IsZero() || expiresAt.Before(earliestExpiry) {
@@ -276,9 +295,7 @@ func (c *OrgCache) GetAllRepos() ([]github.Repo, error) {
 		}
 	}
 
-	c.storeCachedAllRepos(signature, earliestExpiry, allRepos)
-
-	return allRepos, nil
+	return allRepos, earliestExpiry, nil
 }
 
 func (c *OrgCache) IsExpired(org string) bool {

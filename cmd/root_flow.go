@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -55,7 +57,7 @@ func runRootFuzzy(cfg *config.Config) error {
 		return fmt.Errorf("--dest is only supported by ezgit clone")
 	}
 	c := cache.New()
-	allRepos, err := c.GetAllRepos()
+	allRepos, err := c.PickerRepos(cfg.GetOrganizations())
 	if err != nil {
 		return fmt.Errorf("failed to load cached repos: %w", err)
 	}
@@ -81,36 +83,15 @@ func runRootFuzzy(cfg *config.Config) error {
 
 	seedDefaultBranchLookupFromRepos(allRepos)
 
-	var (
-		localRepos      map[string]bool
-		openedRepos     map[string]bool
-		openedWorktrees map[string]map[string]bool
-	)
-
-	var buildWg sync.WaitGroup
-	buildWg.Add(2)
-
-	go func() {
-		defer buildWg.Done()
-		localRepos = localRepoMap(cfg, allRepos)
-	}()
-
-	go func() {
-		defer buildWg.Done()
-		fetchedSessions, sessionErr := listTmuxSessions()
-		if sessionErr != nil {
-			openedRepos = make(map[string]bool)
-			openedWorktrees = make(map[string]map[string]bool)
-			return
-		}
-		openedRepos, openedWorktrees = buildOpenedMapsFromSessions(allRepos, fetchedSessions)
-	}()
-
-	buildWg.Wait()
-
-	worktreeLoader := buildOpenWorktreeLoader(cfg, localRepos, git.New())
-
-	result, err := ui.RunOpenFuzzySearchWithOpenedAndLoader(allRepos, localRepos, openedRepos, openedWorktrees, nil, worktreeLoader)
+	recent := recentPickerRepos()
+	result, err := ui.RunRepoPicker(allRepos, recent, func() ui.LocalRepos {
+		local := localRepoMap(cfg, allRepos)
+		return ui.LocalRepos{Repos: local, Worktrees: buildOpenWorktreeLoader(cfg, local, git.New())}
+	}, func() ui.OpenSessions {
+		sessions, _ := listTmuxSessions()
+		repos, trees := buildOpenedMapsFromSessions(allRepos, sessions)
+		return ui.OpenSessions{Repos: repos, Worktrees: trees}
+	})
 	if err != nil {
 		return fmt.Errorf("cancelled: %w", err)
 	}
@@ -135,7 +116,47 @@ func runRootFuzzy(cfg *config.Config) error {
 	if noOpen {
 		return nil
 	}
-	return runOpenCommand(cfg, result.Repo.FullName, result.SelectedWorktree)
+	if err := runOpenCommand(cfg, result.Repo.FullName, result.SelectedWorktree); err != nil {
+		return err
+	}
+	rememberPickerRepo(result.Repo.FullName)
+	return nil
+}
+
+func recentPickerRepos() []string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil
+	}
+	data, _ := os.ReadFile(filepath.Join(home, cache.CacheDir, "recent"))
+	return strings.Fields(string(data))
+}
+
+// History is best effort; never fail an open because the cache is read-only.
+func rememberPickerRepo(name string) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return
+	}
+	recent := []string{name}
+	for _, prev := range recentPickerRepos() {
+		if prev != name {
+			recent = append(recent, prev)
+		}
+		if len(recent) >= 20 {
+			break
+		}
+	}
+	dir := filepath.Join(home, cache.CacheDir)
+	f, err := os.CreateTemp(dir, "recent-")
+	if err != nil {
+		return
+	}
+	defer os.Remove(f.Name())
+	_, err = f.WriteString(strings.Join(recent, "\n"))
+	if closeErr := f.Close(); err == nil && closeErr == nil {
+		_ = os.Rename(f.Name(), filepath.Join(dir, "recent"))
+	}
 }
 
 func buildOpenedRepoMap(allRepos []github.Repo) map[string]bool {
