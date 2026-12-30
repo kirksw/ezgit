@@ -198,3 +198,59 @@ func TestLegacyMigrationLeavesBlockedReposUntouched(t *testing.T) {
 		})
 	}
 }
+
+func TestDirtyLegacyOpenRequiresConfirmationAndPreservesCheckout(t *testing.T) {
+	cfg, root := makeLegacyCheckouts(t)
+	main := filepath.Join(root, "main")
+	runSafetyGit(t, main, "switch", "-c", "docs/repo-structure")
+	writeMigrationFile(t, filepath.Join(main, "README.md"), "staged\n")
+	runSafetyGit(t, main, "add", "README.md")
+	writeMigrationFile(t, filepath.Join(main, "README.md"), "unstaged\n")
+	writeMigrationFile(t, filepath.Join(main, "untracked"), "keep\n")
+	before := runSafetyGit(t, main, "worktree", "list", "--porcelain")
+	capture := filepath.Join(t.TempDir(), "opened")
+	t.Setenv("EZGIT_TEST_OPENED", capture)
+	cfg.Git.OpenCommand = `printf '%s\n%s' "$absPath" "$repoPath" > "$EZGIT_TEST_OPENED"`
+	for _, tc := range []struct {
+		selected, target string
+		accept           bool
+	}{{"", "main", false}, {"", "main", true}, {"develop", "develop", true}} {
+		asked := false
+		err := runOpenWithConfirmation(cfg, "acme/repo", tc.selected, func(dirty, target string) (bool, error) {
+			asked = true
+			if dirty != "acme/repo/main" || target != "acme/repo/"+tc.target {
+				t.Fatalf("unexpected prompt: %s %s", dirty, target)
+			}
+			return tc.accept, nil
+		})
+		if !asked {
+			t.Fatalf("no confirmation: %v", err)
+		}
+		data, readErr := os.ReadFile(capture)
+		if !tc.accept {
+			if err == nil || !os.IsNotExist(readErr) {
+				t.Fatalf("cancel: %v, opened: %q", err, data)
+			}
+			continue
+		}
+		real, errPath := filepath.EvalSymlinks(filepath.Join(root, tc.target))
+		if errPath != nil {
+			t.Fatal(errPath)
+		}
+		want := real + "\nacme/repo/" + tc.target
+		if err != nil || readErr != nil || string(data) != want {
+			t.Fatalf("opened %q, want %q: %v %v", data, want, err, readErr)
+		}
+	}
+	if got := runSafetyGit(t, main, "worktree", "list", "--porcelain"); got != before {
+		t.Fatalf("worktrees changed: %s", got)
+	}
+	if got := runSafetyGit(t, main, "show", ":README.md"); got != "staged" {
+		t.Fatalf("index changed: %s", got)
+	}
+	for name, want := range map[string]string{"README.md": "unstaged\n", "untracked": "keep\n"} {
+		if data, err := os.ReadFile(filepath.Join(main, name)); err != nil || string(data) != want {
+			t.Fatalf("%s: %q %v", name, data, err)
+		}
+	}
+}

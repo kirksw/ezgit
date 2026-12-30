@@ -110,6 +110,9 @@ On the first `ezgit open` (including from the picker) or `ezgit wt add`, EzGit m
 The default-branch checkout becomes the primary checkout, and the other linked checkouts move under `~/git/.worktrees/<host>/<owner>/<repo>/` by default.
 The migration keeps the original Git metadata, including branches, remotes, and stashes.
 It refuses to proceed if a checkout is dirty, locked, or outside the legacy directory, if the default branch cannot be identified, or if a destination already exists.
+If local changes or ignored files block migration, the picker and interactive `ezgit open` show which checkout blocked it.
+Press `enter` to open the selected checkout in place without moving or stashing changes, or `esc` to cancel.
+Non-interactive opens and `wt add` still stop with an error.
 Standalone bare repositories, normal clones, and read-only commands such as `list` and `describe` are unaffected.
 Stop other processes using the checkouts before migrating, and update any terminal sessions or scripts that use the old paths.
 With only `[git].clone_dir` set, GitHub primary checkouts stay under that directory.
