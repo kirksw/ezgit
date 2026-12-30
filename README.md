@@ -109,8 +109,16 @@ It keeps branches and skips the primary checkout, locked worktrees, and `main` /
 On the first `ezgit open` (including from the picker) or `ezgit wt add`, EzGit migrates eligible legacy repositories that store bare Git metadata in `.git/` alongside linked checkouts.
 The default-branch checkout becomes the primary checkout, and the other linked checkouts move under `~/git/.worktrees/<host>/<owner>/<repo>/` by default.
 The migration keeps the original Git metadata, including branches, remotes, and stashes.
-It refuses to proceed if a checkout is dirty, locked, or outside the legacy directory, if the default branch cannot be identified, or if a destination already exists.
-If local changes or ignored files block migration, the picker and interactive `ezgit open` show which checkout blocked it.
+
+During migration only, a dirty feature or detached checkout moves intact to a linked worktree named `dirty-YYYY-MM-DD`.
+Name collisions use `-2`, `-3`, and so on.
+This preserves the original branch or detached HEAD, index, working files, and untracked and ignored files without committing or stashing.
+If the local default branch is not checked out, EzGit builds a clean primary checkout from that branch when preserving dirty work.
+An open that triggers migration resumes a preserved dirty checkout unless you requested a specific worktree.
+Later opens without a worktree name use the primary checkout.
+
+Migration still stops for locked or misplaced checkouts, ambiguous defaults, or occupied fixed destinations.
+If the default branch itself has local changes or ignored files, EzGit leaves it in place rather than changing its branch.
 Press `enter` to open the selected checkout in place without moving or stashing changes, or `esc` to cancel.
 Non-interactive opens and `wt add` still stop with an error.
 Standalone bare repositories, normal clones, and read-only commands such as `list` and `describe` are unaffected.
