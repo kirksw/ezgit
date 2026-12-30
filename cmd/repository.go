@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/kirksw/ezgit/internal/config"
+	"github.com/kirksw/ezgit/internal/git"
 	"github.com/kirksw/ezgit/internal/github"
 	"github.com/kirksw/ezgit/internal/utils"
 )
@@ -104,6 +105,23 @@ func localRepoMap(cfg *config.Config, repos []github.Repo) map[string]bool {
 		}
 	}
 	return local
+}
+
+func migrateLocalRepository(cfg *config.Config, repo repository, path string) (*git.LegacyMigration, error) {
+	primary := path
+	if cfg.Git.Root != "" {
+		primary = filepath.Join(cfg.GetGitRoot(), repo.Host, repo.Owner, repo.Name)
+	}
+	migration, err := git.MigrateLegacyLayout(path, primary, filepath.Dir(repo.worktreePath(cfg, "unused")))
+	if err != nil {
+		return nil, fmt.Errorf("legacy layout migration failed: %w", err)
+	}
+	if migration != nil {
+		for _, checkout := range migration.Paths {
+			registerPathsWithZoxide([]string{checkout}, true)
+		}
+	}
+	return migration, nil
 }
 
 func localRepository(cfg *config.Config, repo repository) (string, existingRepoState, error) {

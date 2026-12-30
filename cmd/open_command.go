@@ -97,6 +97,32 @@ func runOpenCommand(cfg *config.Config, repoFullName string, selectedWorktree st
 		return err
 	}
 
+	repo := repository{Host: ctx.Host, Owner: ctx.Org, Name: ctx.Repo}
+	root, state, err := localRepository(cfg, repo)
+	if err != nil {
+		return err
+	}
+	if state == existingRepoWorktree {
+		migration, err := migrateLocalRepository(cfg, repo, root)
+		if err != nil {
+			return err
+		}
+		if migration != nil {
+			if strings.TrimSpace(selectedWorktree) == "" {
+				ctx.AbsPath = migration.Primary
+			} else {
+				ctx.AbsPath = migration.Paths[ctx.Worktree]
+				if ctx.AbsPath == "" {
+					return fmt.Errorf("worktree %q was not migrated", ctx.Worktree)
+				}
+			}
+			if ctx.AbsPath == migration.Primary {
+				ctx.Worktree = ""
+				ctx.RepoPath = ctx.RepoFullName
+			}
+		}
+	}
+
 	command := resolveOpenCommandTemplate(cfg)
 	cmd := exec.Command("bash", "-c", command)
 	cmd.Env = append(os.Environ(),

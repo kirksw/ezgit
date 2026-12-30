@@ -90,7 +90,7 @@ func createLinkedWorktree(cfg *config.Config, repo repository, name, base string
 	if !isValidGitHubRepoName(name) || strings.HasPrefix(name, ".") {
 		return worktreeResult{}, fmt.Errorf("invalid worktree name %q: expected a single branch name without slashes", name)
 	}
-	repoPath, _, err := localRepository(cfg, repo)
+	repoPath, state, err := localRepository(cfg, repo)
 	if err != nil {
 		return worktreeResult{}, err
 	}
@@ -125,6 +125,15 @@ func createLinkedWorktree(cfg *config.Config, repo repository, name, base string
 		}
 		if commit == "" {
 			return worktreeResult{}, fmt.Errorf("cannot resolve the default branch for %s; specify --base", repo.fullName())
+		}
+	}
+	if state == existingRepoWorktree {
+		migration, err := migrateLocalRepository(cfg, repo, repoPath)
+		if err != nil {
+			return worktreeResult{}, err
+		}
+		if migration != nil {
+			repoPath = migration.Primary
 		}
 	}
 	if err := git.AddLinkedWorktree(repoPath, path, name, commit); err != nil {
