@@ -1,5 +1,17 @@
 # Release Notes
 
+## 0.0.23 - 2026-12-30
+
+Automatic preservation of local changes during legacy migration:
+- The picker, `ezgit open`, and `ezgit wt add` now migrate eligible legacy checkouts without stashing or committing staged, unstaged, untracked, or ignored files.
+- A dirty default checkout moves to a matching dated branch and worktree such as `main-2026-12-30` or `master-2026-12-30`, leaving a clean primary checkout at the same commit.
+- Other dirty checkouts keep their branch or detached HEAD in `dirty-YYYY-MM-DD` worktrees.
+  Generated names use numeric suffixes to avoid collisions.
+- The first open resumes preserved work unless you select a specific worktree.
+  Subsequent opens use the primary checkout by default.
+
+Stop processes using legacy checkouts before migration because their paths change.
+
 ## 0.0.22 - 2026-12-30
 
 Faster repository picker:
