@@ -2,11 +2,13 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/kirksw/ezgit/internal/github"
 )
 
@@ -29,8 +31,6 @@ var (
 	stMeta        = lipgloss.NewStyle().Foreground(lipgloss.Color("243"))
 	stMuted       = lipgloss.NewStyle().Foreground(lipgloss.Color("241"))
 	stCreate      = lipgloss.NewStyle().Foreground(lipgloss.Color("214"))
-	stPane        = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("240")).Padding(0, 1)
-	stPaneFocused = stPane.Copy().BorderForeground(lipgloss.Color("69"))
 	stPaneTitle   = lipgloss.NewStyle().Foreground(lipgloss.Color("223")).Bold(true)
 )
 
@@ -38,11 +38,12 @@ var (
 // window around the cursor so the view never changes size or pages while
 // items are filtered.
 type repoListModel struct {
-	items  []repoItem
-	cursor int
-	offset int
-	rows   int
-	width  int
+	items   []repoItem
+	cursor  int
+	offset  int
+	rows    int
+	width   int
+	pending bool
 }
 
 func (l *repoListModel) SetItems(items []repoItem) {
@@ -108,69 +109,42 @@ func (l repoListModel) View() string {
 
 	var lines []string
 	if len(l.items) == 0 {
-		lines = append(lines, stMuted.Render("No matches"), "")
+		lines = append(lines, stMuted.Render("No matches"))
 	} else {
 		end := l.offset + l.rows
 		if end > len(l.items) {
 			end = len(l.items)
 		}
 		for i := l.offset; i < end; i++ {
-			lines = append(lines, l.renderRow(l.items[i], i == l.cursor)...)
+			lines = append(lines, l.renderRow(l.items[i], i == l.cursor))
 		}
 	}
-	for len(lines) < l.rows*2 {
+	for len(lines) < l.rows {
 		lines = append(lines, "")
 	}
 	return strings.Join(lines, "\n")
 }
 
-func (l repoListModel) renderRow(item repoItem, selected bool) []string {
-	cursor := "  "
-	name := stName.Render(item.Owner + "/" + item.Name)
+func (l repoListModel) renderRow(item repoItem, selected bool) string {
+	marker, style := "remote", stMeta
+	switch {
+	case item.IsOpen:
+		marker, style = "open", stMarkerOpen
+	case item.IsLocal:
+		marker, style = "local", stMarkerLocal
+	case l.pending:
+		marker = ""
+	}
+	if l.width < 14 {
+		marker = ""
+	}
+	width := max(1, l.width-3-len(marker))
+	name := truncateDisplayWidth(item.FullName, width)
+	padding := strings.Repeat(" ", width-lipgloss.Width(name)+1)
 	if selected {
-		cursor = stCursor.Render("❯ ")
-		name = stNameActive.Render(item.Owner + "/" + item.Name)
+		return lipgloss.NewStyle().Bold(true).Reverse(true).Render("❯ " + name + padding + marker)
 	}
-
-	var markers []string
-	if item.IsLocal {
-		markers = append(markers, stMarkerLocal.Render("local"))
-	}
-	if item.IsOpen {
-		markers = append(markers, stMarkerOpen.Render("open"))
-	}
-
-	first := cursor + name
-	if len(markers) > 0 {
-		right := strings.Join(markers, " ")
-		contentWidth := l.width - 4
-		if pad := contentWidth - lipgloss.Width(name) - lipgloss.Width(right); pad >= 1 {
-			first += strings.Repeat(" ", pad) + right
-		} else {
-			first += " " + right
-		}
-	}
-
-	maxDesc := l.width - 8
-	if maxDesc < 8 {
-		maxDesc = 8
-	}
-	second := "  " + stDesc.Render(truncateRunes(item.Description, maxDesc))
-	return []string{first, second}
-}
-
-func truncateRunes(s string, maxLen int) string {
-	if maxLen <= 1 {
-		if s == "" {
-			return ""
-		}
-		return "…"
-	}
-	runes := []rune(s)
-	if len(runes) <= maxLen {
-		return s
-	}
-	return string(runes[:maxLen-1]) + "…"
+	return "  " + stName.Render(name) + padding + style.Render(marker)
 }
 
 type repoItem struct {
@@ -211,7 +185,21 @@ const (
 	pageSettings
 )
 
+type LocalRepos struct {
+	Repos     map[string]bool
+	Worktrees RepoWorktreeLoader
+}
+
+type OpenSessions struct {
+	Repos     map[string]bool
+	Worktrees map[string]map[string]bool
+}
+
 type model struct {
+	loadLocal    func() LocalRepos
+	loadSessions func() OpenSessions
+	recent       map[string]int
+
 	searchableRepos    []searchableRepo
 	repoList           repoListModel
 	textinput          textinput.Model
@@ -456,33 +444,54 @@ func parseWorktreeInlineInput(input string) (name string, base string) {
 }
 
 func (m model) Init() tea.Cmd {
-	return textinput.Blink
+	if m.loadLocal == nil {
+		return textinput.Blink
+	}
+	return tea.Batch(textinput.Blink, func() tea.Msg { return m.loadLocal() }, func() tea.Msg { return m.loadSessions() })
+}
+
+func (m *model) refreshStatus() {
+	// Keep the highlighted repo on the same row, even if discovery changes its rank.
+	old, ok := m.repoList.SelectedItem()
+	items := m.filterRepos(m.textinput.Value())
+	if ok {
+		for i, item := range items {
+			if item.FullName == old.FullName {
+				target := min(m.repoList.cursor, len(items)-1)
+				items = slices.Delete(items, i, i+1)
+				m.repoList.items = slices.Insert(items, target, item)
+				m.repoList.cursor = target
+				m.repoList.scroll()
+				return
+			}
+		}
+	}
+	m.repoList.SetItems(items)
 }
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case LocalRepos:
+		m.localRepos, m.worktreeLoader = msg.Repos, msg.Worktrees
+		m.loadLocal = nil
+		m.repoList.pending = false
+		m.refreshStatus()
+		if m.focusWorktreePane {
+			m.ensureSelectedRepoWorktreesLoaded()
+		}
+		return m, nil
+	case OpenSessions:
+		m.openedRepos, m.openedWorktrees = msg.Repos, msg.Worktrees
+		m.loadSessions = nil
+		m.refreshStatus()
+		return m, nil
 	case tea.WindowSizeMsg:
-		m.width = msg.Width
-		m.height = msg.Height
-		listWidth := msg.Width
-		if m.openMode {
-			listWidth = msg.Width / 2
-			if listWidth < 40 {
-				listWidth = msg.Width
-			}
-		}
-		reservedLines := 12
-		listHeight := msg.Height - reservedLines
-		if listHeight < 4 {
-			listHeight = 4
-		}
-		m.repoList.rows = listHeight / 2
-		m.textinput.Width = msg.Width - 4
-		m.worktreeInput.Width = listWidth - 4
-		if m.worktreeInput.Width < 20 {
-			m.worktreeInput.Width = 20
-		}
-		m.ensureSelectedRepoWorktreesLoaded()
+		m.width, m.height = msg.Width, msg.Height
+		m.repoList.width = max(1, m.width-2)
+		m.repoList.rows = max(1, m.height-6)
+		m.repoList.scroll()
+		m.textinput.Width = max(1, msg.Width-4)
+		m.worktreeInput.Width = max(1, msg.Width-4)
 		return m, nil
 
 	case tea.KeyMsg:
@@ -517,9 +526,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.createWorktreeBase = base
 					m.quitting = true
 					return m, tea.Quit
+				default:
+					var cmd tea.Cmd
+					m.worktreeInput, cmd = m.worktreeInput.Update(msg)
+					return m, cmd
 				}
 			}
-
+			if m.focusWorktreePane && m.loadLocal != nil && msg.Type == tea.KeyEnter {
+				return m, nil
+			}
 			switch msg.Type {
 			case tea.KeyEsc:
 				m.quitting = true
@@ -559,8 +574,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if !m.allowLocalToggle {
 					return m, nil
 				}
+				m.focusWorktreePane = false
 				m.cycleFilter()
-				m.ensureSelectedRepoWorktreesLoaded()
 				return m, nil
 
 			case tea.KeyDown, tea.KeyCtrlN:
@@ -588,7 +603,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 
 			case tea.KeyRight:
-				if m.openMode {
+				if m.openMode && m.selectedRepoFromList() != nil {
 					m.focusWorktreePane = true
 					m.ensureSelectedRepoWorktreesLoaded()
 					return m, nil
@@ -604,6 +619,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if !m.allowSettingsPage {
 					return m, nil
 				}
+				m.focusWorktreePane = false
 				m.currentPage = pageSettings
 				return m, nil
 			}
@@ -651,11 +667,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	m.textinput = ti
 
 	if current := m.textinput.Value(); current != m.lastInput {
+		m.focusWorktreePane = false
 		m.lastInput = current
 		m.repoList.SetItems(m.filterRepos(current))
 		m.repoList.ResetSelected()
 	}
-	m.ensureSelectedRepoWorktreesLoaded()
 
 	return m, cmd
 }
@@ -674,99 +690,68 @@ func (m model) View() string {
 }
 
 func (m model) renderMainPage() string {
-	var b strings.Builder
-
-	titleText := "Select a repository to clone"
-	if m.openMode || m.localOnly {
-		titleText = "Select a repository to open"
+	width := max(1, m.width-2)
+	if repo := m.selectedRepoFromList(); repo != nil && m.openMode && m.focusWorktreePane {
+		return stTitle.Render(truncateDisplayWidth(repo.FullName, width)) + "\n\n" + m.renderWorktreePane() + "\n" + stMeta.Render(truncateDisplayWidth(m.footerKeys(), width))
 	}
-	repoWord := "repos"
-	if len(m.repoList.items) == 1 {
-		repoWord = "repo"
+	count := len(m.repoList.items)
+	word := "repos"
+	if count == 1 {
+		word = "repo"
 	}
-	b.WriteString(stTitle.Render(titleText))
-	b.WriteString("  ")
-	b.WriteString(stMeta.Render(fmt.Sprintf("%d %s · %s", len(m.repoList.items), repoWord, m.currentFilterLabel())))
-	b.WriteString("\n\n")
-
-	b.WriteString(m.textinput.View())
-	b.WriteString("\n\n")
-
-	if m.openMode {
-		leftWidth := m.width / 2
-		if leftWidth < 40 {
-			leftWidth = m.width
-		}
-		rightWidth := m.width - leftWidth
-		if rightWidth < 34 {
-			rightWidth = 0
-			leftWidth = m.width
-		}
-
-		leftPane := stPane
-		if !m.focusWorktreePane {
-			leftPane = stPaneFocused
-		}
-		m.repoList.width = leftWidth - 4
-		if m.repoList.width < 20 {
-			m.repoList.width = 20
-		}
-		leftPaneContent := stPaneTitle.Render("Repositories") + "\n" + m.repoList.View()
-		leftRendered := leftPane.Width(leftWidth - 1).Render(leftPaneContent)
-
-		if rightWidth > 0 {
-			rightPane := stPane
-			if m.focusWorktreePane {
-				rightPane = stPaneFocused
-			}
-			rightContent := m.renderWorktreePane()
-			// Pin the pane content to the same height as the repo pane so the
-			// layout never shifts when the selection or worktree count changes.
-			targetLines := 1 + m.repoList.rows*2
-			if deficit := targetLines - lipgloss.Height(rightContent); deficit > 0 {
-				rightContent += strings.Repeat("\n", deficit)
-			}
-			rightRendered := rightPane.Width(rightWidth - 1).Render(rightContent)
-			b.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, leftRendered, rightRendered))
-		} else {
-			b.WriteString(leftRendered)
-		}
-	} else {
-		m.repoList.width = m.width - 2
-		if m.repoList.width < 20 {
-			m.repoList.width = 20
-		}
-		b.WriteString(m.repoList.View())
+	meta := fmt.Sprintf("%d %s · %s", count, word, m.currentFilterLabel())
+	if m.loadLocal != nil || m.loadSessions != nil {
+		meta += " · checking…"
 	}
-
-	b.WriteString("\n")
-	b.WriteString(stMeta.Render(m.footerKeys()))
-	return b.String()
+	input := m.textinput
+	if width-lipgloss.Width(meta) < 20 {
+		meta = m.currentFilterLabel()
+	}
+	input.Width = max(1, width-lipgloss.Width(meta)-5)
+	input.SetCursor(input.Position())
+	header := ansi.Truncate(input.View(), width, "")
+	if pad := width - lipgloss.Width(header) - lipgloss.Width(meta); pad > 0 {
+		header += strings.Repeat(" ", pad) + stMeta.Render(meta)
+	}
+	detail := ""
+	if repo := m.selectedRepoFromList(); repo != nil {
+		desc := strings.Join(strings.Fields(repo.Description), " ")
+		detail = stDesc.Render(truncateDisplayWidth(desc, width))
+	}
+	rule := stMuted.Render(strings.Repeat("─", width))
+	list := m.repoList
+	if count == 0 && ((m.filterIndex == 1 && m.loadLocal != nil) || (m.filterIndex == 2 && m.loadSessions != nil)) {
+		return header + "\n" + rule + "\nChecking repositories…"
+	}
+	return strings.Join([]string{header, rule, list.View(), rule, detail, stMeta.Render(truncateDisplayWidth(m.footerKeys(), width))}, "\n")
 }
 
 func (m model) footerKeys() string {
 	if m.creatingWorktree {
 		return strings.Join([]string{"enter create", "esc cancel"}, "  ·  ")
 	}
-	keys := []string{"↑/↓ move"}
+	if m.focusWorktreePane {
+		return "← back  ·  enter select  ·  esc cancel"
+	}
+	keys := []string{"enter " + m.enterVerb()}
 	if m.allowLocalToggle {
 		keys = append(keys, "tab scope")
 	}
-	keys = append(keys, "enter "+m.enterVerb())
+
 	if m.openMode {
-		keys = append(keys, "←/→ pane")
+		keys = append(keys, "→ worktrees")
+	}
+	if lipgloss.Width(strings.Join(keys, "  ·  "))+lipgloss.Width("  ·  ↑/↓ move  ·  esc cancel") <= m.width-2 {
+		keys = append(keys, "↑/↓ move")
 	}
 	keys = append(keys, "esc cancel")
+	if lipgloss.Width(strings.Join(keys, "  ·  ")) > m.width-2 {
+		return strings.Join(keys, "  ")
+	}
 	return strings.Join(keys, "  ·  ")
 }
 
 func (m model) enterVerb() string {
-	if m.openMode && m.focusWorktreePane {
-		return "open worktree"
-	}
-	if m.creatingWorktree {
-		return "create"
-	}
 	if m.openMode || m.localOnly {
 		return "open"
 	}
@@ -784,6 +769,9 @@ func (m model) renderWorktreePane() string {
 		return b.String()
 	}
 
+	if m.loadLocal != nil {
+		return "Checking local checkout…"
+	}
 	options := m.worktreeOptionsForRepo(repo)
 	if len(options) == 1 && options[0] == "+ Create new worktree" {
 		b.WriteString(stMuted.Render("No worktrees"))
@@ -792,7 +780,7 @@ func (m model) renderWorktreePane() string {
 
 	idx := m.worktreeCursor(repo, options)
 
-	maxVisible := 8
+	maxVisible := max(1, min(8, m.height-11))
 	start, end := featurePromptVisibleRange(len(options), idx, min(maxVisible, len(options)))
 	for i := start; i < end; i++ {
 		option := options[i]
@@ -818,7 +806,7 @@ func (m model) renderWorktreePane() string {
 				line = "  " + stName.Render(label)
 			}
 		}
-		b.WriteString(line)
+		b.WriteString(ansi.Truncate(line, max(1, m.width-2), "…"))
 		b.WriteString("\n")
 	}
 
@@ -917,7 +905,7 @@ func (m model) renderSettingsPage() string {
 
 func (m model) filterRepos(query string) []repoItem {
 	query = strings.ToLower(query)
-	var items []repoItem
+	items := make([]repoItem, 0, len(m.searchableRepos))
 	for _, searchable := range m.searchableRepos {
 		repo := searchable.repo
 		switch m.filterIndex {
@@ -947,8 +935,25 @@ func (m model) filterRepos(query string) []repoItem {
 			IsOpen:  m.openedRepos[repo.FullName],
 		})
 	}
+	if m.openMode && query == "" && (len(m.localRepos)+len(m.openedRepos)+len(m.recent) > 0) {
+		slices.SortStableFunc(items, func(a, b repoItem) int { return m.rank(a) - m.rank(b) })
+	}
 	return items
 }
+
+func (m model) rank(item repoItem) int {
+	if item.IsOpen {
+		return 0
+	}
+	if n := m.recent[item.FullName]; n > 0 && (m.loadLocal != nil || item.IsLocal) {
+		return n
+	}
+	if item.IsLocal {
+		return len(m.recent) + 1
+	}
+	return len(m.recent) + 2
+}
+
 func truncateString(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s
@@ -1583,6 +1588,20 @@ func RunOpenFuzzySearchWithOpened(repos []github.Repo, localRepos map[string]boo
 	return RunOpenFuzzySearchWithOpenedAndLoader(repos, localRepos, openedRepos, openedWorktrees, worktreesByRepo, nil)
 }
 
+func RunRepoPicker(repos []github.Repo, recent []string, local func() LocalRepos, sessions func() OpenSessions) (*FuzzySearchResult, error) {
+	m := newModelWithControls(repos, false, nil, true, true, false)
+	m.loadLocal, m.loadSessions = local, sessions
+	m.repoList.pending = true
+	m.recent = make(map[string]int, len(recent))
+	for i, name := range recent {
+		m.recent[name] = i + 1
+	}
+	if len(recent) > 0 {
+		m.repoList.SetItems(m.filterRepos(""))
+	}
+	return runOpenPicker(m)
+}
+
 func RunOpenFuzzySearchWithOpenedAndLoader(
 	repos []github.Repo,
 	localRepos map[string]bool,
@@ -1606,8 +1625,10 @@ func RunOpenFuzzySearchWithOpenedAndLoader(
 	}
 	m.worktreeLoader = worktreeLoader
 	m.repoList.SetItems(m.filterRepos(m.textinput.Value()))
-	m.ensureSelectedRepoWorktreesLoaded()
+	return runOpenPicker(m)
+}
 
+func runOpenPicker(m model) (*FuzzySearchResult, error) {
 	p := tea.NewProgram(
 		m,
 		tea.WithAltScreen(),

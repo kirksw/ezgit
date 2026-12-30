@@ -260,3 +260,20 @@ func TestGetAllReposCachedSnapshotHonorsExpiry(t *testing.T) {
 		t.Fatalf("len(second) = %d, want 0", len(second))
 	}
 }
+
+func TestPickerAllowsExpiredConfiguredSourcesWithoutChangingTTL(t *testing.T) {
+	c := newTestCache(t)
+	c.SetTTL(time.Nanosecond)
+	for _, org := range []string{PersonalCacheKey, "acme", "removed"} {
+		if err := c.Set(org, []github.Repo{{FullName: org + "/repo"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repos, err := c.PickerRepos([]string{"acme"})
+	if err != nil || len(repos) != 2 || repos[0].FullName != "acme/repo" || repos[1].FullName != "personal/repo" {
+		t.Fatalf("picker: %v %v", repos, err)
+	}
+	if fresh, err := c.GetAllRepos(); err != nil || len(fresh) != 0 {
+		t.Fatalf("fresh: %v %v", fresh, err)
+	}
+}
