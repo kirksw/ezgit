@@ -14,6 +14,15 @@ type LegacyMigration struct {
 	Paths   map[string]string
 }
 
+// DirtyLegacyCheckout blocks migration before any checkout is moved.
+type DirtyLegacyCheckout struct {
+	Path string
+}
+
+func (e *DirtyLegacyCheckout) Error() string {
+	return "checkout has local changes or ignored files: " + e.Path
+}
+
 type legacyCheckout struct {
 	Worktree
 	admin string
@@ -57,7 +66,8 @@ func MigrateLegacyLayout(source, primary, linkedRoot string) (result *LegacyMigr
 			}
 		}
 		if err := os.RemoveAll(stage); err != nil {
-			retErr = errors.Join(retErr, fmt.Errorf("cannot clean up migration staging directory %s: %w", stage, err))
+			// Cleanup failure must not be mistaken for a safe preflight refusal.
+			retErr = fmt.Errorf("cannot clean up migration staging directory %s: %w (migration result: %v)", stage, err, retErr)
 		}
 	}()
 
@@ -220,7 +230,7 @@ func inspectLegacyLayout(source, metadata string) ([]legacyCheckout, int, error)
 			return block("unsupported worktree metadata link: " + admin)
 		}
 		if err := checkLegacyCheckout(path, admin); err != nil {
-			return block(err.Error())
+			return nil, -1, fmt.Errorf("cannot migrate legacy repository %s: %w", source, err)
 		}
 		tree.Path = path
 		checkouts = append(checkouts, legacyCheckout{tree, admin, name})
@@ -260,7 +270,7 @@ func checkLegacyCheckout(path, admin string) error {
 		return err
 	}
 	if status != "" {
-		return fmt.Errorf("checkout has local changes or ignored files: %s", path)
+		return &DirtyLegacyCheckout{Path: path}
 	}
 	index, err := gitOutput(path, "ls-files", "-v", "--stage", "-z")
 	if err != nil {
