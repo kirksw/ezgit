@@ -1,5 +1,14 @@
 # Release Notes
 
+## 0.0.22 - 2026-12-30
+
+Faster repository picker:
+- Search cached repositories while EzGit checks local directories and tmux sessions in the background.
+  Expired personal and configured organization caches remain searchable during refresh.
+- Scan one row per repository, with the description shown only for the highlighted result.
+- With an empty search, open sessions and recently opened local repositories appear near the top.
+- Press `right` to view or create worktrees and `left` to return to search.
+
 ## 0.0.21 - 2026-12-30
 
 Legacy worktree migration:
