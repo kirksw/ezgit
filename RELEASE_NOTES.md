@@ -1,5 +1,13 @@
 # Release Notes
 
+## 0.0.21 - 2026-12-30
+
+Legacy worktree migration:
+- `ezgit open` and `ezgit wt add` automatically migrate eligible EzGit bare-layout repositories on first use.
+- The default-branch checkout becomes the primary checkout, and other worktrees move to the configured `.worktrees` directory without recloning or losing Git history, remotes, or stashes.
+- Migration refuses dirty or locked checkouts, ambiguous defaults, and destination collisions.
+  Normal clones, standalone bare repositories, and read-only commands are unaffected.
+
 ## 0.0.20 - 2026-11-27
 
 Repository and worktree layout:

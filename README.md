@@ -52,7 +52,7 @@ GitHub discovery and the picker use the GitHub cache, but direct commands do not
 - `ezgit clone <repo>`: create the primary checkout if it does not already exist.
   Use `--branch`, `--depth`, `--quiet`, or `--key-path` to control cloning.
 - `ezgit open <repo> [worktree]`: run `open_command` for an existing checkout.
-  It never clones, creates worktrees, or converts a repository.
+  It does not clone or create worktrees, but can migrate a legacy EzGit layout.
 - `ezgit describe <repo>`: return JSON with the host, local path, layout, and registered linked worktree names.
 - `ezgit list orgs`, `ezgit list repos [--local]`, and `ezgit list worktrees <repo>`: write one name per line.
 - `ezgit cache <subcommand>`: `refresh`, `list`, `search`, or `invalidate`.
@@ -99,8 +99,13 @@ It keeps branches and skips the primary checkout, locked worktrees, and `main` /
 
 ### Existing installations
 
-Existing clones and bare-layout worktrees are not moved or converted automatically.
-With only `[git].clone_dir` set, GitHub repos continue to resolve under that directory.
+On the first `ezgit open` (including from the picker) or `ezgit wt add`, EzGit migrates eligible legacy repositories that store bare Git metadata in `.git/` alongside linked checkouts.
+The default-branch checkout becomes the primary checkout, and the other linked checkouts move under `~/git/.worktrees/<host>/<owner>/<repo>/` by default.
+The migration keeps the original Git metadata, including branches, remotes, and stashes.
+It refuses to proceed if a checkout is dirty, locked, or outside the legacy directory, if the default branch cannot be identified, or if a destination already exists.
+Standalone bare repositories, normal clones, and read-only commands such as `list` and `describe` are unaffected.
+Stop other processes using the checkouts before migrating, and update any terminal sessions or scripts that use the old paths.
+With only `[git].clone_dir` set, GitHub primary checkouts stay under that directory.
 Set `[git].root` to use the new host-aware layout for new clones; if both are set, `clone_dir` remains a GitHub fallback when the canonical path does not exist.
 For the old default `clone_dir = "~/git/github.com"`, the new default already points to the same primary paths.
 Use `wt add` instead of `convert`, `clone --worktree` / `--bare`, `clone <repo> <worktree>`, or `--feature` / `--feature-base`; these deprecated forms retain their old behavior where supported.
