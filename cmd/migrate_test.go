@@ -143,13 +143,6 @@ func TestLegacyMigrationLeavesBlockedReposUntouched(t *testing.T) {
 		name, reason string
 		block        func(*testing.T, *config.Config, repository, string)
 	}{
-		{"dirty", "local changes", func(t *testing.T, _ *config.Config, _ repository, root string) {
-			writeMigrationFile(t, filepath.Join(root, "main", "README.md"), "uncommitted\n")
-		}},
-		{"ignored", "ignored files", func(t *testing.T, _ *config.Config, _ repository, root string) {
-			writeMigrationFile(t, filepath.Join(root, ".git", "info", "exclude"), "scratch\n")
-			writeMigrationFile(t, filepath.Join(root, "main", "scratch"), "keep me\n")
-		}},
 		{"collision", "already exists", func(t *testing.T, cfg *config.Config, repo repository, _ string) {
 			if err := os.MkdirAll(repo.worktreePath(cfg, "develop"), 0755); err != nil {
 				t.Fatal(err)
@@ -163,7 +156,6 @@ func TestLegacyMigrationLeavesBlockedReposUntouched(t *testing.T) {
 			runSafetyGit(t, filepath.Join(root, ".git"), "worktree", "lock", filepath.Join(root, "develop"))
 		}},
 		{"rollback", "cannot verify migrated checkout", func(t *testing.T, cfg *config.Config, repo repository, root string) {
-			runSafetyGit(t, filepath.Join(root, "main"), "switch", "-c", "docs/dirty")
 			writeMigrationFile(t, filepath.Join(root, "main", "scratch"), "keep me")
 			// Git only loads this bad config once the metadata reaches its new path.
 			canonicalRoot, err := filepath.EvalSymlinks(t.TempDir())
@@ -183,6 +175,7 @@ func TestLegacyMigrationLeavesBlockedReposUntouched(t *testing.T) {
 			tc.block(t, cfg, repo, root)
 			metadata := filepath.Join(root, ".git")
 			before := runSafetyGit(t, metadata, "worktree", "list", "--porcelain")
+			refs := runSafetyGit(t, metadata, "show-ref")
 			err := runOpenCommand(cfg, "acme/repo", "")
 			if err == nil || !strings.Contains(err.Error(), tc.reason) {
 				t.Fatalf("migration error = %v; want %q", err, tc.reason)
@@ -192,6 +185,9 @@ func TestLegacyMigrationLeavesBlockedReposUntouched(t *testing.T) {
 			}
 			if _, err := os.Stat(filepath.Join(root, "main", "README.md")); err != nil {
 				t.Fatal(err)
+			}
+			if after := runSafetyGit(t, metadata, "show-ref"); after != refs {
+				t.Fatalf("refs changed: %s", after)
 			}
 			if tc.name == "rollback" {
 				data, err := os.ReadFile(filepath.Join(root, "main", "scratch"))
@@ -211,58 +207,85 @@ func TestLegacyMigrationLeavesBlockedReposUntouched(t *testing.T) {
 	}
 }
 
-func TestDirtyDefaultOpenRequiresConfirmationAndPreservesCheckout(t *testing.T) {
-	cfg, root := makeLegacyCheckouts(t)
-	main := filepath.Join(root, "main")
-	writeMigrationFile(t, filepath.Join(main, "README.md"), "staged\n")
-	runSafetyGit(t, main, "add", "README.md")
-	writeMigrationFile(t, filepath.Join(main, "README.md"), "unstaged\n")
-	writeMigrationFile(t, filepath.Join(main, "untracked"), "keep\n")
-	before := runSafetyGit(t, main, "worktree", "list", "--porcelain")
-	capture := filepath.Join(t.TempDir(), "opened")
-	t.Setenv("EZGIT_TEST_OPENED", capture)
-	cfg.Git.OpenCommand = `printf '%s\n%s' "$absPath" "$repoPath" > "$EZGIT_TEST_OPENED"`
-	for _, tc := range []struct {
-		selected, target string
-		accept           bool
-	}{{"", "main", false}, {"", "main", true}, {"develop", "develop", true}} {
-		asked := false
-		err := runOpenWithConfirmation(cfg, "acme/repo", tc.selected, func(dirty, target string) (bool, error) {
-			asked = true
-			if dirty != "acme/repo/main" || target != "acme/repo/"+tc.target {
-				t.Fatalf("unexpected prompt: %s %s", dirty, target)
+func TestLegacyMigrationPreservesDirtyDefaultOnDatedBranch(t *testing.T) {
+	for _, branch := range []string{"main", "master"} {
+		t.Run(branch, func(t *testing.T) {
+			cfg, root := makeLegacyCheckouts(t)
+			old := filepath.Join(root, "main")
+			if branch == "master" {
+				runSafetyGit(t, old, "switch", "-c", branch)
+				runSafetyGit(t, old, "update-ref", "refs/remotes/origin/master", "HEAD")
+				runSafetyGit(t, old, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master")
 			}
-			return tc.accept, nil
+			commit := runSafetyGit(t, old, "rev-parse", "HEAD")
+			writeMigrationFile(t, filepath.Join(root, ".git", "info", "exclude"), "scratch\n")
+			writeMigrationFile(t, filepath.Join(old, "scratch"), "keep me\n")
+			if branch == "main" {
+				writeMigrationFile(t, filepath.Join(old, "README.md"), "staged\n")
+				runSafetyGit(t, old, "add", "README.md")
+				writeMigrationFile(t, filepath.Join(old, "README.md"), "unstaged\n")
+				writeMigrationFile(t, filepath.Join(old, "untracked"), "keep\n")
+			}
+			before := runSafetyGit(t, old, "status", "--porcelain", "--ignored")
+			capture := filepath.Join(t.TempDir(), "opened")
+			t.Setenv("EZGIT_TEST_OPENED", capture)
+			cfg.Git.OpenCommand = `printf '%s\n%s' "$absPath" "$worktree" > "$EZGIT_TEST_OPENED"`
+			if err := runOpenCommand(cfg, "acme/repo", ""); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(capture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved, name, ok := strings.Cut(string(data), "\n")
+			if !ok || filepath.Base(saved) != name || !strings.HasPrefix(name, branch+"-") {
+				t.Fatalf("unexpected open: %q", data)
+			}
+			if _, err := time.Parse(time.DateOnly, strings.TrimPrefix(name, branch+"-")); err != nil {
+				t.Fatal(err)
+			}
+			for path, want := range map[string]string{root: branch, saved: name} {
+				if got := runSafetyGit(t, path, "symbolic-ref", "--short", "HEAD"); got != want {
+					t.Fatalf("branch %s, want %s", got, want)
+				}
+				if got := runSafetyGit(t, path, "rev-parse", "HEAD"); got != commit {
+					t.Fatalf("commit changed: %s", got)
+				}
+			}
+			if got := runSafetyGit(t, root, "status", "--porcelain", "--ignored"); got != "" {
+				t.Fatalf("dirty primary: %s", got)
+			}
+			if got := runSafetyGit(t, saved, "status", "--porcelain", "--ignored"); got != before {
+				t.Fatalf("changed status: %s", got)
+			}
+			if branch == "main" && runSafetyGit(t, saved, "show", ":README.md") != "staged" {
+				t.Fatal("index changed")
+			}
 		})
-		if !asked {
-			t.Fatalf("no confirmation: %v", err)
-		}
-		data, readErr := os.ReadFile(capture)
-		if !tc.accept {
-			if err == nil || !os.IsNotExist(readErr) {
-				t.Fatalf("cancel: %v, opened: %q", err, data)
-			}
-			continue
-		}
-		real, errPath := filepath.EvalSymlinks(filepath.Join(root, tc.target))
-		if errPath != nil {
-			t.Fatal(errPath)
-		}
-		want := real + "\nacme/repo/" + tc.target
-		if err != nil || readErr != nil || string(data) != want {
-			t.Fatalf("opened %q, want %q: %v %v", data, want, err, readErr)
+	}
+}
+
+func TestLegacyMigrationAvoidsDefaultBranchAndDirectoryCollisions(t *testing.T) {
+	cfg, root := makeLegacyCheckouts(t)
+	repo, _ := parseRepository("acme/repo")
+	old := filepath.Join(root, "main")
+	writeMigrationFile(t, filepath.Join(old, "untracked"), "keep")
+	// Reserve both dates if the test runs across midnight.
+	now := time.Now()
+	for _, day := range []time.Time{now, now.AddDate(0, 0, 1)} {
+		base := "main-" + day.Format(time.DateOnly)
+		runSafetyGit(t, old, "branch", base)
+		if err := os.MkdirAll(repo.worktreePath(cfg, base+"-2"), 0755); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if got := runSafetyGit(t, main, "worktree", "list", "--porcelain"); got != before {
-		t.Fatalf("worktrees changed: %s", got)
+	migration, err := migrateLocalRepository(cfg, repo, root)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := runSafetyGit(t, main, "show", ":README.md"); got != "staged" {
-		t.Fatalf("index changed: %s", got)
-	}
-	for name, want := range map[string]string{"README.md": "unstaged\n", "untracked": "keep\n"} {
-		if data, err := os.ReadFile(filepath.Join(main, name)); err != nil || string(data) != want {
-			t.Fatalf("%s: %q %v", name, data, err)
-		}
+	name := filepath.Base(migration.FirstDirty)
+	if !strings.HasSuffix(name, "-3") || runSafetyGit(t, migration.FirstDirty, "symbolic-ref", "--short", "HEAD") != name {
+		t.Fatalf("branch/path mismatch: %s", name)
 	}
 }
 

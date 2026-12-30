@@ -32,7 +32,8 @@ Do not put a worker in the user's primary checkout or move an existing checkout 
 ## Open and clean up
 
 `ezgit open <repo> [worktree]` launches an existing checkout.
-On legacy layouts, `open` and `wt add` can migrate checkouts and preserve dirty non-default worktrees under `dirty-YYYY-MM-DD` names.
+On legacy layouts, `open` and `wt add` can preserve a dirty default checkout on a dated branch and worktree such as `main-YYYY-MM-DD` or `master-YYYY-MM-DD`.
+Other dirty checkouts keep their branch or detached HEAD in `dirty-YYYY-MM-DD` worktrees.
 Treat those as user work, not available worker directories.
 Agents should use the absolute path directly rather than launching another session.
 After integrating a worker's commits, use `git worktree remove <path>` for explicit cleanup.

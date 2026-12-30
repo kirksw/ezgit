@@ -17,15 +17,6 @@ type LegacyMigration struct {
 	Paths      map[string]string
 }
 
-// DirtyLegacyCheckout blocks migration before any checkout is moved.
-type DirtyLegacyCheckout struct {
-	Path string
-}
-
-func (e *DirtyLegacyCheckout) Error() string {
-	return "checkout has local changes or ignored files: " + e.Path
-}
-
 type legacyCheckout struct {
 	Worktree
 	admin  string
@@ -70,8 +61,7 @@ func MigrateLegacyLayout(source, primary, linkedRoot string, pendingNames ...str
 			}
 		}
 		if err := os.RemoveAll(stage); err != nil {
-			// Cleanup failure must not be mistaken for a safe preflight refusal.
-			retErr = fmt.Errorf("cannot clean up migration staging directory %s: %w (migration result: %v)", stage, err, retErr)
+			retErr = errors.Join(retErr, fmt.Errorf("cannot clean up migration staging directory %s: %w", stage, err))
 		}
 	}()
 
@@ -87,18 +77,33 @@ func MigrateLegacyLayout(source, primary, linkedRoot string, pendingNames ...str
 	for _, checkout := range checkouts {
 		reserved[strings.ToLower(checkout.name)] = true
 	}
-	base := "dirty-" + time.Now().Format(time.DateOnly)
+	date := time.Now().Format(time.DateOnly)
+	defaultBranch := checkouts[defaultIndex].Branch
+	var dirtyDefault *legacyCheckout
 	firstDirty := ""
 	for i, checkout := range checkouts {
 		target := filepath.Join(linkedRoot, checkout.name)
 		if checkout.status != "" {
-			name, err := availableDirtyName(linkedRoot, base, reserved)
+			prefix := "dirty"
+			if checkout.Branch == defaultBranch {
+				dirtyDefault = &checkouts[i]
+				prefix = strings.ReplaceAll(defaultBranch, "/", "-")
+				refs, err := gitOutput(metadata, "for-each-ref", "--format=%(refname:strip=2)", "refs/heads/")
+				if err != nil {
+					return nil, err
+				}
+				for _, ref := range strings.Fields(refs) {
+					name, _, _ := strings.Cut(ref, "/")
+					reserved[strings.ToLower(name)] = true
+				}
+			}
+			name, err := availableDirtyName(linkedRoot, prefix+"-"+date, reserved)
 			if err != nil {
 				return nil, err
 			}
-			reserved[name] = true
+			reserved[strings.ToLower(name)] = true
 			target = filepath.Join(linkedRoot, name)
-			if firstDirty == "" || checkout.name == checkouts[defaultIndex].Branch {
+			if firstDirty == "" || checkout.name == defaultBranch {
 				firstDirty = target
 			}
 		} else if i == defaultIndex {
@@ -123,6 +128,12 @@ func MigrateLegacyLayout(source, primary, linkedRoot string, pendingNames ...str
 	}
 	if err := tx.preparePrimary(metadata, promoted.admin); err != nil {
 		return nil, err
+	}
+	if dirtyDefault != nil {
+		firstDirty = paths[dirtyDefault.name]
+		if err := tx.preserveDefault(metadata, *dirtyDefault, filepath.Base(firstDirty)); err != nil {
+			return nil, err
+		}
 	}
 	original := filepath.Join(stage, "original")
 	if err := tx.move(source, original); err != nil {
@@ -299,15 +310,18 @@ func inspectLegacyLayout(source, metadata string) ([]legacyCheckout, int, error)
 	}
 	branch := strings.TrimPrefix(strings.TrimPrefix(defaultRef, "refs/remotes/origin/"), "refs/heads/")
 	hasDirty := false
+	checkedOut := -1
 	for i, checkout := range checkouts {
 		hasDirty = hasDirty || checkout.status != ""
 		if branch != "" && checkout.Branch == branch {
-			// A branch cannot safely be attached to two checkouts at once.
-			if checkout.status != "" {
-				return nil, -1, &DirtyLegacyCheckout{Path: checkout.Path}
+			if checkedOut >= 0 {
+				return block("default branch is checked out more than once")
 			}
-			return checkouts, i, nil
+			checkedOut = i
 		}
+	}
+	if checkedOut >= 0 && checkouts[checkedOut].status == "" {
+		return checkouts, checkedOut, nil
 	}
 	if !hasDirty || branch == "" {
 		return block("default branch is not checked out")
@@ -325,7 +339,7 @@ func availableDirtyName(root, base string, reserved map[string]bool) (string, er
 		if n > 1 {
 			name = fmt.Sprintf("%s-%d", base, n)
 		}
-		if reserved[name] {
+		if reserved[strings.ToLower(name)] {
 			continue
 		}
 		if _, err := os.Lstat(filepath.Join(root, name)); os.IsNotExist(err) {
@@ -334,6 +348,24 @@ func availableDirtyName(root, base string, reserved map[string]bool) (string, er
 			return "", err
 		}
 	}
+}
+
+// Create the ref only if absent. Retarget the linked HEAD without running
+// checkout, so its index and working files stay untouched. Undo in reverse order.
+func (tx *migrationMoves) preserveDefault(metadata string, checkout legacyCheckout, name string) error {
+	commit, err := ResolveCommit(metadata, "refs/heads/"+checkout.Branch)
+	if err != nil {
+		return err
+	}
+	ref := "refs/heads/" + name
+	if _, err := gitOutput(metadata, "update-ref", "--no-deref", ref, commit, ""); err != nil {
+		return fmt.Errorf("cannot create preservation branch %s: %w", name, err)
+	}
+	tx.undo = append(tx.undo, func() error {
+		_, err := gitOutput(metadata, "update-ref", "--no-deref", "-d", ref, commit)
+		return err
+	})
+	return tx.replaceText(filepath.Join(checkout.admin, "HEAD"), "ref: "+ref+"\n")
 }
 
 // Populate only the staging directory and a private index. Never switch an

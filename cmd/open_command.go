@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -10,7 +9,6 @@ import (
 
 	"github.com/kirksw/ezgit/internal/config"
 	"github.com/kirksw/ezgit/internal/git"
-	"github.com/kirksw/ezgit/internal/ui"
 )
 
 const defaultOpenCommandTemplate = `sesh connect "$absPath"`
@@ -94,14 +92,6 @@ func buildOpenCommandContext(cfg *config.Config, repoInput string, selectedWorkt
 }
 
 func runOpenCommand(cfg *config.Config, repoFullName string, selectedWorktree string) error {
-	var confirm func(string, string) (bool, error)
-	if isInteractiveStdin() {
-		confirm = ui.ConfirmLegacyOpen
-	}
-	return runOpenWithConfirmation(cfg, repoFullName, selectedWorktree, confirm)
-}
-
-func runOpenWithConfirmation(cfg *config.Config, repoFullName, selectedWorktree string, confirm func(string, string) (bool, error)) error {
 	ctx, err := buildOpenCommandContext(cfg, repoFullName, selectedWorktree)
 	if err != nil {
 		return err
@@ -115,19 +105,9 @@ func runOpenWithConfirmation(cfg *config.Config, repoFullName, selectedWorktree 
 	if state == existingRepoWorktree {
 		migration, err := migrateLocalRepository(cfg, repo, root)
 		if err != nil {
-			var dirty *git.DirtyLegacyCheckout
-			if confirm == nil || !errors.As(err, &dirty) {
-				return err
-			}
-			dirtyCheckout := ctx.OrgRepo + "/" + git.WorktreeName(root, dirty.Path)
-			open, promptErr := confirm(dirtyCheckout, ctx.RepoPath)
-			if promptErr != nil {
-				return fmt.Errorf("failed to confirm opening checkout: %w", promptErr)
-			}
-			if !open {
-				return fmt.Errorf("cancelled")
-			}
-		} else if migration != nil {
+			return err
+		}
+		if migration != nil {
 			if strings.TrimSpace(selectedWorktree) == "" {
 				ctx.AbsPath = migration.Primary
 				if migration.FirstDirty != "" {
