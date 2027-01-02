@@ -147,7 +147,29 @@ jobs:
           tag_name: ${{ needs.prepare.outputs.tag }}
           name: ${{ needs.prepare.outputs.tag }}
           prerelease: ${{ needs.prepare.outputs.prerelease }}
+          make_latest: ${{ needs.prepare.outputs.prerelease == 'true' && 'false' || 'legacy' }}
           body_path: dist/RELEASE_BODY.md
           files: |
             dist/ezgit-${{ needs.prepare.outputs.tag }}-*
             dist/SHA256SUMS.txt
+
+  sync-stable:
+    runs-on: ubuntu-latest
+    needs: [prepare, release]
+    if: needs.prepare.outputs.prerelease == 'false'
+    concurrency:
+      group: release-stable
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+      - name: Point stable at GitHub's latest release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Read Latest inside the serialized job so backfills and reruns do not move stable to their own tag.
+          latest_tag=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq '.tag_name')
+          git fetch --no-tags origin "refs/tags/${latest_tag}"
+          commit=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
+          git push --force origin "${commit}:refs/tags/stable"

@@ -30,6 +30,9 @@ Or with Nix:
 nix profile install github:kirksw/ezgit
 ```
 
+To follow the latest published stable release instead of the default branch, set `inputs.ezgit.url = "github:kirksw/ezgit/stable";` in your flake.
+Run `nix flake update ezgit` to refresh the pinned revision in your lock file.
+
 ## Quick Start
 
 ```bash
@@ -244,6 +247,7 @@ Enable local git hooks (recommended):
 - `ezgit version` reads that value for local/dev builds.
 - Releases are triggered by pushing a semantic-version tag (for example `v0.0.7`).
 - Release builds inject the tag version into binaries at link time.
+- After publishing a stable release, CI updates the `stable` tag to the commit of the release GitHub marks as Latest.
 - GitHub release body is sourced from the matching `RELEASE_NOTES.md` section (`## <version> - <date>`), and the workflow fails if the section is missing.
 
 ## License
